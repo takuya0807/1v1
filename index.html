@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ブロスタ風 1v1 プロトタイプ (Phase 1-2)</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="ui-top">
+    <div class="char-select">
+      <span>キャラ切替:</span>
+      <button data-char="A" class="active">Type A (近距離/刀)</button>
+      <button data-char="B">Type B (バランス/拳銃)</button>
+      <button data-char="C">Type C (遠距離/LMG)</button>
+    </div>
+    <button id="btn-reset">ダミー/状態リセット</button>
+  </div>
+
+  <canvas id="game" width="960" height="540"></canvas>
+
+  <div id="hud">
+    <div class="hud-box">
+      <div class="label">HP</div>
+      <div class="bar"><div id="hp-bar" class="fill hp"></div></div>
+      <div id="hp-text">1000 / 1000</div>
+    </div>
+    <div class="hud-box">
+      <div class="label">ガード [Shift]</div>
+      <div class="bar"><div id="guard-bar" class="fill guard"></div></div>
+      <div id="guard-text">500 / 500</div>
+    </div>
+    <div class="hud-box">
+      <div class="label">弾薬</div>
+      <div id="ammo-text">∞</div>
+    </div>
+    <div class="hud-box">
+      <div class="label">Sk-1 [R]</div>
+      <div id="sk1-text">READY</div>
+    </div>
+    <div class="hud-box">
+      <div class="label">Sk-2 [Q]</div>
+      <div id="sk2-text">READY</div>
+    </div>
+  </div>
+
+  <p class="help">
+    移動: <b>WASD</b> ／ 攻撃: <b>左クリック or Space</b>（照準はマウス） ／
+    Sk-1: <b>R</b> ／ Sk-2: <b>Q</b> ／ ガード: <b>Shift</b>
+  </p>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
