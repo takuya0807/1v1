@@ -1,321 +1,383 @@
 import { CHARACTERS, POWER, calcDamage } from "./constants.js";
+import { MAPS } from "./maps.js";
+import { CARDS, CARD_IDS, calcStats } from "./cards.js";
+import { loadSave, persistSave, levelUpChar, levelUpSkill, pullGacha, applyMatchResult } from "./storage.js";
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 
-// マップ上の壁
-const walls = [
-  { x: 260, y: 120, w: 40, h: 160 },
-  { x: 660, y: 260, w: 40, h: 160 },
-  { x: 420, y: 240, w: 120, h: 40 },
+let save = loadSave();
+let mode = "lobby"; // "lobby" | "battle"
+
+const RULES = [
+  { id: "deathmatch", name: "デスマッチ" },
+  { id: "kills", name: "キル数勝負" },
+  { id: "zone", name: "陣地占領" },
 ];
 
-// 入力状態
-const keys = {};
-const mouse = { x: canvas.width / 2, y: canvas.height / 2, down: false, clicked: false };
-
-// ゲーム内オブジェクト
+// 試合状態
+let match = null;
+let player = null;
+let cpu = null;
 let projectiles = [];
 let slashes = [];
 let mines = [];
 let grenades = [];
-let floats = []; // ダメージ表記
+let floats = [];
 
-// プレイヤー生成
-function createPlayer(charId) {
+const keys = {};
+const mouse = { x: canvas.width / 2, y: canvas.height / 2, down: false, clicked: false };
+
+// ---------- ロビーUI ----------
+const elLobby = document.getElementById("lobby");
+const elBattle = document.getElementById("battle");
+const elResult = document.getElementById("result-modal");
+const elSlot0 = document.getElementById("slot0");
+const elSlot1 = document.getElementById("slot1");
+
+function renderLobby() {
+  document.getElementById("username-input").value = save.username;
+  document.getElementById("rp-text").textContent = save.rp;
+  document.getElementById("gacha-count").textContent = save.gachaCount;
+  document.getElementById("exp-mat").textContent = save.items.expMat;
+  document.getElementById("skill-mat").textContent = save.items.skillMat;
+
+  const charId = save.selectedChar;
+  document.querySelectorAll("[data-char]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.char === charId);
+  });
+
+  const chSave = save.chars[charId];
+  const st = calcStats(charId, chSave.level, chSave.skillLevel, chSave.slots);
+  document.getElementById("char-stats").innerHTML = `
+    <b>${CHARACTERS[charId].name}</b><br/>
+    キャラLv: <b>${chSave.level} / 100</b> スキルLv: <b>${chSave.skillLevel} / 5</b><br/>
+    開幕HP: <b>${st.openingHp}</b>（ガード耐久: ${Math.round(st.openingHp * 0.5)}）<br/>
+    開幕AT: <b>${st.openingAt}</b> 移動速度: <b>${Math.round(st.speed)}</b>
+  `;
+
+  // スロット選択肢
+  [elSlot0, elSlot1].forEach((sel, idx) => {
+    sel.innerHTML = `<option value="">-- なし --</option>`;
+    for (const id of CARD_IDS) {
+      const count = save.ownedCards[id] || 0;
+      if (count <= 0 && chSave.slots[idx] !== id) continue;
+      const opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = `${CARDS[id].name} (${CARDS[id].desc}) [所持:${count}]`;
+      if (chSave.slots[idx] === id) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  });
+
+  document.getElementById("synergy-text").textContent = st.synergy
+    ? `シナジー発動: 【${st.synergy.name}】 ${st.synergy.desc}`
+    : "シナジー: なし";
+}
+
+document.getElementById("username-input").addEventListener("change", (e) => {
+  save.username = e.target.value.trim() || "Player";
+  persistSave(save);
+});
+document.querySelectorAll("[data-char]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    save.selectedChar = btn.dataset.char;
+    persistSave(save);
+    renderLobby();
+  });
+});
+document.getElementById("btn-lvup").addEventListener("click", () => {
+  if (levelUpChar(save, save.selectedChar)) renderLobby();
+});
+document.getElementById("btn-sklvup").addEventListener("click", () => {
+  if (levelUpSkill(save, save.selectedChar)) renderLobby();
+});
+document.getElementById("btn-gacha").addEventListener("click", () => {
+  const id = pullGacha(save);
+  document.getElementById("gacha-log").textContent = `ガチャ結果: 【${CARDS[id].name}】 ${CARDS[id].desc} を獲得！`;
+  renderLobby();
+});
+[elSlot0, elSlot1].forEach((sel, idx) => {
+  sel.addEventListener("change", () => {
+    save.chars[save.selectedChar].slots[idx] = sel.value || null;
+    persistSave(save);
+    renderLobby();
+  });
+});
+document.getElementById("btn-start-cpu").addEventListener("click", startMatch);
+document.getElementById("btn-quit").addEventListener("click", () => finishMatch(false, "リタイア"));
+document.getElementById("btn-back-lobby").addEventListener("click", () => {
+  elResult.classList.add("hidden");
+  elBattle.classList.add("hidden");
+  elLobby.classList.remove("hidden");
+  mode = "lobby";
+  renderLobby();
+});
+
+// ---------- エンティティ生成 ----------
+function createFighter(charId, level, skillLevel, slots, x, y, isCpu) {
   const c = CHARACTERS[charId];
-  const openingHp = c.maxHp;
-  const openingAt = c.at;
+  const st = calcStats(charId, level, skillLevel, slots);
   return {
+    isCpu,
     charId,
-    x: 140,
-    y: canvas.height / 2,
+    level,
+    skillLevel,
+    x, y,
     r: 18,
-    angle: 0,
-    openingHp,
-    openingAt,
-    hp: openingHp,
-    // ガード：開幕HPの50%耐久。破壊されたらその試合中再使用不可
-    guardHp: Math.round(openingHp * 0.5),
-    guardMaxHp: Math.round(openingHp * 0.5),
+    angle: isCpu ? Math.PI : 0,
+    stats: st,
+    hp: st.openingHp,
+    guardHp: Math.round(st.openingHp * 0.5),
+    guardMaxHp: Math.round(st.openingHp * 0.5),
     guardActive: false,
     guardBroken: false,
-    // 武器
     ammo: c.weapon.magSize,
     reloadTimer: 0,
     fireTimer: 0,
-    // スキルCT
     sk1Timer: 0,
     sk2Timer: 0,
-    // 突進用
     dashTimer: 0,
     dashVx: 0,
     dashVy: 0,
+    // CPU用
+    aiStrafeDir: 1,
+    aiSwitchTimer: 1.5,
   };
 }
 
-// テスト用ダミー敵
-function createDummy() {
-  return {
-    x: 780,
-    y: canvas.height / 2,
-    r: 20,
-    hp: 3000,
-    maxHp: 3000,
-    angle: Math.PI,
-    shootTimer: 2.0, // たまに弾を撃ってガードテストできるようにする
+function startMatch() {
+  const rule = RULES[Math.floor(Math.random() * RULES.length)];
+  const map = MAPS[Math.floor(Math.random() * MAPS.length)];
+  match = {
+    rule,
+    map,
+    timeLeft: 300, // 5分
+    playerKills: 0,
+    cpuKills: 0,
+    playerZone: 0,
+    cpuZone: 0,
   };
-}
 
-let player = createPlayer("A");
-let dummy = createDummy();
+  const pSave = save.chars[save.selectedChar];
+  player = createFighter(save.selectedChar, pSave.level, pSave.skillLevel, pSave.slots, 100, canvas.height / 2, false);
 
-// ---------- 入力イベント ----------
-window.addEventListener("keydown", (e) => {
-  const k = e.key.toLowerCase();
-  if ([" ", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
-    e.preventDefault();
-  }
-  if (!keys[k]) {
-    if (k === " ") mouse.clicked = true;
-    if (k === "r") useSkill1();
-    if (k === "q") useSkill2();
-  }
-  keys[k] = true;
-});
-window.addEventListener("keyup", (e) => {
-  keys[e.key.toLowerCase()] = false;
-});
-canvas.addEventListener("mousemove", (e) => {
-  const rect = canvas.getBoundingClientRect();
-  mouse.x = e.clientX - rect.left;
-  mouse.y = e.clientY - rect.top;
-});
-canvas.addEventListener("mousedown", (e) => {
-  if (e.button === 0) {
-    mouse.down = true;
-    mouse.clicked = true;
-  }
-});
-window.addEventListener("mouseup", (e) => {
-  if (e.button === 0) mouse.down = false;
-});
+  // CPUはキャラ・Lv・スキルLv・特性カードすべてランダム
+  const charIds = ["A", "B", "C"];
+  const cpuChar = charIds[Math.floor(Math.random() * charIds.length)];
+  const cpuLv = Math.max(1, Math.min(100, pSave.level + Math.floor(Math.random() * 11 - 5)));
+  const cpuSkLv = 1 + Math.floor(Math.random() * 5);
+  const cpuSlots = [
+    CARD_IDS[Math.floor(Math.random() * CARD_IDS.length)],
+    CARD_IDS[Math.floor(Math.random() * CARD_IDS.length)],
+  ];
+  cpu = createFighter(cpuChar, cpuLv, cpuSkLv, cpuSlots, canvas.width - 100, canvas.height / 2, true);
 
-// キャラ切替UI
-document.querySelectorAll("[data-char]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("[data-char]").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    player = createPlayer(btn.dataset.char);
-    clearEntities();
-  });
-});
-document.getElementById("btn-reset").addEventListener("click", () => {
-  player = createPlayer(player.charId);
-  dummy = createDummy();
-  clearEntities();
-});
-function clearEntities() {
   projectiles = [];
   slashes = [];
   mines = [];
   grenades = [];
   floats = [];
+
+  document.getElementById("rule-text").textContent = `ルール: ${rule.name}`;
+  document.getElementById("map-text").textContent = `マップ: ${map.name}`;
+  elLobby.classList.add("hidden");
+  elBattle.classList.remove("hidden");
+  mode = "battle";
 }
 
-// ---------- 当たり判定ヘルパー ----------
+function finishMatch(isWin, reason) {
+  if (mode !== "battle") return;
+  mode = "lobby";
+  applyMatchResult(save, isWin);
+  document.getElementById("result-title").textContent = isWin ? "VICTORY!" : "DEFEAT...";
+  document.getElementById("result-detail").textContent =
+    `${reason} ／ RP ${isWin ? "+10" : "-5"}（現在RP: ${save.rp}）`;
+  elResult.classList.remove("hidden");
+}
+
+// ---------- 入力 ----------
+window.addEventListener("keydown", (e) => {
+  if (mode !== "battle") return;
+  const k = e.key.toLowerCase();
+  if ([" ", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) e.preventDefault();
+  if (!keys[k]) {
+    if (k === " ") mouse.clicked = true;
+    if (k === "r") useSkill1(player, cpu);
+    if (k === "q") useSkill2(player, cpu);
+  }
+  keys[k] = true;
+});
+window.addEventListener("keyup", (e) => { keys[e.key.toLowerCase()] = false; });
+canvas.addEventListener("mousemove", (e) => {
+  const rect = canvas.getBoundingClientRect();
+  mouse.x = e.clientX - rect.left;
+  mouse.y = e.clientY - rect.top;
+});
+canvas.addEventListener("mousedown", (e) => { if (e.button === 0) { mouse.down = true; mouse.clicked = true; } });
+window.addEventListener("mouseup", (e) => { if (e.button === 0) mouse.down = false; });
+
+// ---------- ヘルパー ----------
+function getEffectiveAt(f) {
+  let at = f.stats.openingAt;
+  if (f.hp <= f.stats.openingHp * 0.2) {
+    at = Math.round(at * (1 + f.stats.lowHpAtBonus) * f.stats.lowHpSynergyMult);
+  }
+  return at;
+}
+
 function rectCircleCollide(rx, ry, rw, rh, cx, cy, cr) {
   const nx = Math.max(rx, Math.min(cx, rx + rw));
   const ny = Math.max(ry, Math.min(cy, ry + rh));
-  const dx = cx - nx;
-  const dy = cy - ny;
+  const dx = cx - nx, dy = cy - ny;
   return dx * dx + dy * dy < cr * cr;
 }
 
 function moveWithWalls(entity, dx, dy) {
+  const walls = match.map.walls;
   entity.x = Math.max(entity.r, Math.min(canvas.width - entity.r, entity.x + dx));
   for (const w of walls) {
-    if (rectCircleCollide(w.x, w.y, w.w, w.h, entity.x, entity.y, entity.r)) {
-      entity.x -= dx;
-      break;
-    }
+    if (rectCircleCollide(w.x, w.y, w.w, w.h, entity.x, entity.y, entity.r)) { entity.x -= dx; break; }
   }
   entity.y = Math.max(entity.r, Math.min(canvas.height - entity.r, entity.y + dy));
   for (const w of walls) {
-    if (rectCircleCollide(w.x, w.y, w.w, w.h, entity.x, entity.y, entity.r)) {
-      entity.y -= dy;
-      break;
-    }
+    if (rectCircleCollide(w.x, w.y, w.w, w.h, entity.x, entity.y, entity.r)) { entity.y -= dy; break; }
   }
 }
 
 function addFloat(x, y, text, color = "#fff") {
-  floats.push({ x, y, text, color, life: 0.9 });
+  floats.push({ x, y, text, color, life: 0.85 });
 }
 
-function damageDummy(amount, color = "#ffd166") {
-  dummy.hp = Math.max(0, dummy.hp - amount);
-  addFloat(dummy.x + (Math.random() - 0.5) * 20, dummy.y - 24, `-${amount}`, color);
-  if (dummy.hp === 0) {
-    setTimeout(() => { dummy.hp = dummy.maxHp; }, 1000);
-  }
-}
-
-function damagePlayer(amount) {
-  if (player.guardActive && !player.guardBroken) {
-    player.guardHp -= amount;
-    addFloat(player.x, player.y - 26, `GUARD -${amount}`, "#63b3ed");
-    if (player.guardHp <= 0) {
-      player.guardHp = 0;
-      player.guardBroken = true;
-      player.guardActive = false;
-      addFloat(player.x, player.y - 44, "GUARD BREAK!", "#fc8181");
+function applyDamage(target, attacker, rawAmount, color = "#ffd166") {
+  const amount = Math.round(rawAmount * target.stats.dmgTakenMult);
+  if (target.guardActive && !target.guardBroken) {
+    target.guardHp -= amount;
+    addFloat(target.x, target.y - 26, `GUARD -${amount}`, "#63b3ed");
+    if (target.guardHp <= 0) {
+      target.guardHp = 0;
+      target.guardBroken = true;
+      target.guardActive = false;
+      addFloat(target.x, target.y - 44, "BREAK!", "#fc8181");
     }
     return;
   }
-  player.hp = Math.max(0, player.hp - amount);
-  addFloat(player.x, player.y - 26, `-${amount}`, "#fc8181");
-  if (player.hp === 0) {
-    player.hp = player.openingHp; // テスト用に自動復帰
-  }
-}
+  target.hp = Math.max(0, target.hp - amount);
+  addFloat(target.x, target.y - 24, `-${amount}`, color);
 
-// ---------- 通常攻撃 ----------
-function tryAttack() {
-  const c = CHARACTERS[player.charId];
-  const w = c.weapon;
-  if (player.fireTimer > 0 || player.reloadTimer > 0) return;
-
-  const canShoot = w.auto ? (mouse.down || keys[" "]) : mouse.clicked;
-  if (!canShoot) return;
-
-  if (w.magSize !== Infinity) {
-    if (player.ammo <= 0) {
-      player.reloadTimer = w.reloadTime;
-      return;
+  if (target.hp === 0) {
+    if (match.rule.id === "deathmatch") {
+      finishMatch(target.isCpu, target.isCpu ? "CPUを撃破！" : "撃破された…");
+    } else {
+      if (target.isCpu) match.playerKills++;
+      else match.cpuKills++;
+      target.hp = target.stats.openingHp;
+      target.x = target.isCpu ? canvas.width - 100 : 100;
+      target.y = canvas.height / 2;
+      addFloat(target.x, target.y - 30, "RESPAWN", "#a0aec0");
     }
-    player.ammo--;
-    if (player.ammo === 0) {
-      player.reloadTimer = w.reloadTime;
-    }
-  }
-  player.fireTimer = w.fireRate;
-
-  if (player.charId === "A") {
-    // 刀：近接斬撃（小）
-    const range = 70;
-    slashes.push({ x: player.x, y: player.y, angle: player.angle, range, life: 0.14 });
-    const dist = Math.hypot(dummy.x - player.x, dummy.y - player.y);
-    if (dist <= range + dummy.r) {
-      const angTo = Math.atan2(dummy.y - player.y, dummy.x - player.x);
-      let diff = Math.abs(angTo - player.angle);
-      if (diff > Math.PI) diff = Math.PI * 2 - diff;
-      if (diff < Math.PI / 2.2) {
-        damageDummy(calcDamage(player.openingAt, 1.0));
-      }
-    }
-  } else if (player.charId === "B") {
-    // 拳銃：単発弾
-    spawnBullet(player.x, player.y, player.angle, 680, calcDamage(player.openingAt, 1.0), "player", false, 5, "#ecc94b");
-  } else if (player.charId === "C") {
-    // LMG：フルオート弾
-    const spread = (Math.random() - 0.5) * 0.08;
-    spawnBullet(player.x, player.y, player.angle + spread, 720, calcDamage(player.openingAt, 0.7), "player", false, 4, "#4fd1c5");
   }
 }
 
 function spawnBullet(x, y, angle, speed, damage, owner, pierce = false, r = 5, color = "#fff", extra = {}) {
   projectiles.push({
-    x, y,
-    vx: Math.cos(angle) * speed,
-    vy: Math.sin(angle) * speed,
-    startX: x,
-    startY: y,
-    damage,
-    owner,
-    pierce,
-    hitIds: new Set(),
-    r,
-    color,
-    life: 2.0,
-    ...extra,
+    x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+    startX: x, startY: y, damage, owner, pierce, hit: false, r, color, life: 2.0, ...extra,
   });
 }
 
-// ---------- スキル1 (R) ----------
-function useSkill1() {
-  const c = CHARACTERS[player.charId];
-  if (player.sk1Timer > 0) return;
-  player.sk1Timer = c.sk1Cd;
+function tryAttack(f, enemy, wantShoot) {
+  const c = CHARACTERS[f.charId];
+  const w = c.weapon;
+  if (!wantShoot || f.fireTimer > 0 || f.reloadTimer > 0) return;
 
-  if (player.charId === "A") {
-    // Type A Sk-1: 前方突進＋敵を撃つ（中）
-    player.dashTimer = 0.2;
-    player.dashVx = Math.cos(player.angle) * 650;
-    player.dashVy = Math.sin(player.angle) * 650;
-    spawnBullet(player.x, player.y, player.angle, 560, calcDamage(player.openingAt, POWER.MEDIUM), "player", false, 8, "#f56565");
-  } else if (player.charId === "B") {
-    // Type B Sk-1: 相手の後ろにテレポート＋一撃（大）
-    const behindX = dummy.x - Math.cos(dummy.angle) * 52;
-    const behindY = dummy.y - Math.sin(dummy.angle) * 52;
-    player.x = Math.max(player.r, Math.min(canvas.width - player.r, behindX));
-    player.y = Math.max(player.r, Math.min(canvas.height - player.r, behindY));
-    slashes.push({ x: player.x, y: player.y, angle: Math.atan2(dummy.y - player.y, dummy.x - player.x), range: 64, life: 0.2 });
-    damageDummy(calcDamage(player.openingAt, POWER.LARGE), "#ff6b6b");
-  } else if (player.charId === "C") {
-    // Type C Sk-1: 地雷設置（中）
-    mines.push({ x: player.x, y: player.y, r: 24, damage: calcDamage(player.openingAt, POWER.MEDIUM), armTimer: 0.6 });
-    addFloat(player.x, player.y - 24, "地雷設置", "#4fd1c5");
+  if (w.magSize !== Infinity) {
+    if (f.ammo <= 0) { f.reloadTimer = w.reloadTime; return; }
+    f.ammo--;
+    if (f.ammo === 0) f.reloadTimer = w.reloadTime;
+  }
+  f.fireTimer = w.fireRate;
+  const at = getEffectiveAt(f);
+
+  if (f.charId === "A") {
+    const range = 70;
+    slashes.push({ x: f.x, y: f.y, angle: f.angle, range, life: 0.14 });
+    if (Math.hypot(enemy.x - f.x, enemy.y - f.y) <= range + enemy.r) {
+      let diff = Math.abs(Math.atan2(enemy.y - f.y, enemy.x - f.x) - f.angle);
+      if (diff > Math.PI) diff = Math.PI * 2 - diff;
+      if (diff < Math.PI / 2.2) applyDamage(enemy, f, calcDamage(at, 1.0));
+    }
+  } else if (f.charId === "B") {
+    spawnBullet(f.x, f.y, f.angle, 680, calcDamage(at, 1.0), f.isCpu ? "cpu" : "player", false, 5, "#ecc94b");
+  } else {
+    const spread = (Math.random() - 0.5) * 0.08;
+    spawnBullet(f.x, f.y, f.angle + spread, 720, calcDamage(at, 0.7), f.isCpu ? "cpu" : "player", false, 4, "#4fd1c5");
   }
 }
 
-// ---------- スキル2 (Q) ----------
-function useSkill2() {
-  const c = CHARACTERS[player.charId];
-  if (player.sk2Timer > 0) return;
-  player.sk2Timer = c.sk2Cd;
-
-  if (player.charId === "A") {
-    // Type A Sk-2: 貫通する攻撃を3本飛ばす（大）
-    [-0.22, 0, 0.22].forEach((offset) => {
-      spawnBullet(player.x, player.y, player.angle + offset, 620, calcDamage(player.openingAt, POWER.LARGE), "player", true, 9, "#fc8181");
-    });
-  } else if (player.charId === "B") {
-    // Type B Sk-2: 1マガジン全消費の渾身の一発（距離で威力増大）
-    const w = c.weapon;
-    const usedAmmo = Math.max(1, player.ammo);
-    player.ammo = 0;
-    player.reloadTimer = w.reloadTime;
-    const baseDmg = calcDamage(player.openingAt, POWER.MEDIUM) * (usedAmmo / w.magSize);
-    spawnBullet(player.x, player.y, player.angle, 820, Math.round(baseDmg), "player", false, 10, "#faf089", {
-      distanceBonus: true,
-    });
-  } else if (player.charId === "C") {
-    // Type C Sk-2: グレネード投擲（中）
-    const tx = Math.max(30, Math.min(canvas.width - 30, mouse.x));
-    const ty = Math.max(30, Math.min(canvas.height - 30, mouse.y));
-    grenades.push({
-      x: player.x, y: player.y,
-      tx, ty,
-      t: 0, duration: 0.65,
-      damage: calcDamage(player.openingAt, POWER.MEDIUM),
-      blastR: 85,
-    });
+function useSkill1(f, enemy) {
+  if (f.sk1Timer > 0) return;
+  f.sk1Timer = f.stats.sk1Cd;
+  const dmg = Math.round(calcDamage(getEffectiveAt(f), f.charId === "B" ? POWER.LARGE : POWER.MEDIUM) * f.stats.skillDmgMult);
+  if (f.charId === "A") {
+    f.dashTimer = 0.2;
+    f.dashVx = Math.cos(f.angle) * 650;
+    f.dashVy = Math.sin(f.angle) * 650;
+    spawnBullet(f.x, f.y, f.angle, 560, dmg, f.isCpu ? "cpu" : "player", false, 8, "#f56565");
+  } else if (f.charId === "B") {
+    f.x = Math.max(f.r, Math.min(canvas.width - f.r, enemy.x - Math.cos(enemy.angle) * 52));
+    f.y = Math.max(f.r, Math.min(canvas.height - f.r, enemy.y - Math.sin(enemy.angle) * 52));
+    slashes.push({ x: f.x, y: f.y, angle: Math.atan2(enemy.y - f.y, enemy.x - f.x), range: 64, life: 0.2 });
+    applyDamage(enemy, f, dmg, "#ff6b6b");
+  } else {
+    mines.push({ x: f.x, y: f.y, r: 24, damage: dmg, owner: f.isCpu ? "cpu" : "player", armTimer: 0.6 });
   }
 }
 
-// ---------- 更新ループ ----------
+function useSkill2(f, enemy) {
+  if (f.sk2Timer > 0) return;
+  f.sk2Timer = f.stats.sk2Cd;
+  const dmg = Math.round(calcDamage(getEffectiveAt(f), f.charId === "A" ? POWER.LARGE : POWER.MEDIUM) * f.stats.skillDmgMult);
+  if (f.charId === "A") {
+    [-0.22, 0, 0.22].forEach((off) => {
+      spawnBullet(f.x, f.y, f.angle + off, 620, dmg, f.isCpu ? "cpu" : "player", true, 9, "#fc8181");
+    });
+  } else if (f.charId === "B") {
+    const w = CHARACTERS[f.charId].weapon;
+    const used = Math.max(1, f.ammo);
+    f.ammo = 0; f.reloadTimer = w.reloadTime;
+    spawnBullet(f.x, f.y, f.angle, 820, Math.round(dmg * (used / w.magSize)), f.isCpu ? "cpu" : "player", false, 10, "#faf089", { distanceBonus: true });
+  } else {
+    grenades.push({ x: f.x, y: f.y, tx: f.isCpu ? enemy.x : mouse.x, ty: f.isCpu ? enemy.y : mouse.y, t: 0, duration: 0.65, damage: dmg, blastR: 85, owner: f.isCpu ? "cpu" : "player" });
+  }
+}
+
+// ---------- 更新 ----------
 let lastTime = performance.now();
 function update(dt) {
-  const c = CHARACTERS[player.charId];
+  if (mode !== "battle") return;
 
-  // 照準
+  match.timeLeft -= dt;
+  if (match.timeLeft <= 0) {
+    match.timeLeft = 0;
+    if (match.rule.id === "kills") finishMatch(match.playerKills >= match.cpuKills, "タイムアップ！");
+    else if (match.rule.id === "zone") finishMatch(match.playerZone >= match.cpuZone, "タイムアップ！");
+    else finishMatch(player.hp >= cpu.hp, "タイムアップ！");
+    return;
+  }
+
+  // 陣地占領スコア
+  if (match.rule.id === "zone") {
+    const z = match.map.zone;
+    if (Math.hypot(player.x - z.x, player.y - z.y) <= z.r) match.playerZone += dt * 4;
+    if (Math.hypot(cpu.x - z.x, cpu.y - z.y) <= z.r) match.cpuZone += dt * 4;
+    if (match.playerZone >= 100) return finishMatch(true, "陣地を100%占領！");
+    if (match.cpuZone >= 100) return finishMatch(false, "CPUに陣地を占領された…");
+  }
+
+  // プレイヤー
   player.angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
-
-  // ガード（Shift押下中、破壊されていなければ有効）
   player.guardActive = Boolean(keys["shift"]) && !player.guardBroken;
-
-  // 移動
   if (player.dashTimer > 0) {
     player.dashTimer -= dt;
     moveWithWalls(player, player.dashVx * dt, player.dashVy * dt);
@@ -325,227 +387,167 @@ function update(dt) {
     if (keys["s"]) my += 1;
     if (keys["a"]) mx -= 1;
     if (keys["d"]) mx += 1;
-    if (mx !== 0 || my !== 0) {
+    if (mx || my) {
       const len = Math.hypot(mx, my);
-      const speedMult = player.guardActive ? 0.5 : 1.0;
-      moveWithWalls(player, (mx / len) * c.speed * speedMult * dt, (my / len) * c.speed * speedMult * dt);
+      const sp = player.stats.speed * (player.guardActive ? 0.5 : 1.0);
+      moveWithWalls(player, (mx / len) * sp * dt, (my / len) * sp * dt);
     }
   }
-
-  // タイマー類
-  if (player.fireTimer > 0) player.fireTimer -= dt;
-  if (player.sk1Timer > 0) player.sk1Timer = Math.max(0, player.sk1Timer - dt);
-  if (player.sk2Timer > 0) player.sk2Timer = Math.max(0, player.sk2Timer - dt);
-  if (player.reloadTimer > 0) {
-    player.reloadTimer -= dt;
-    if (player.reloadTimer <= 0) {
-      player.ammo = c.weapon.magSize;
-    }
-  }
-
-  // 攻撃
-  tryAttack();
+  const pw = CHARACTERS[player.charId].weapon;
+  tryAttack(player, cpu, pw.auto ? (mouse.down || keys[" "]) : mouse.clicked);
   mouse.clicked = false;
 
-  // ダミーの反撃（ガードテスト用）
-  dummy.angle = Math.atan2(player.y - dummy.y, player.x - dummy.x);
-  dummy.shootTimer -= dt;
-  if (dummy.shootTimer <= 0) {
-    dummy.shootTimer = 2.5;
-    spawnBullet(dummy.x, dummy.y, dummy.angle, 320, 120, "dummy", false, 6, "#a0aec0");
-  }
+  // CPU AI（人の動きに似せて間合い管理・ストレイフ・スキル使用）
+  cpu.angle = Math.atan2(player.y - cpu.y, player.x - cpu.x);
+  cpu.aiSwitchTimer -= dt;
+  if (cpu.aiSwitchTimer <= 0) { cpu.aiSwitchTimer = 1.2 + Math.random() * 1.5; cpu.aiStrafeDir *= -1; }
+  const dist = Math.hypot(player.x - cpu.x, player.y - cpu.y);
+  const idealDist = cpu.charId === "A" ? 80 : cpu.charId === "B" ? 240 : 340;
+  let cmx = Math.cos(cpu.angle + Math.PI / 2) * cpu.aiStrafeDir * 0.7;
+  let cmy = Math.sin(cpu.angle + Math.PI / 2) * cpu.aiStrafeDir * 0.7;
+  if (dist > idealDist + 30) { cmx += Math.cos(cpu.angle); cmy += Math.sin(cpu.angle); }
+  else if (dist < idealDist - 40) { cmx -= Math.cos(cpu.angle); cmy -= Math.sin(cpu.angle); }
+  const clen = Math.hypot(cmx, cmy) || 1;
+  moveWithWalls(cpu, (cmx / clen) * cpu.stats.speed * 0.85 * dt, (cmy / clen) * cpu.stats.speed * 0.85 * dt);
+  if (Math.random() < 0.015) useSkill1(cpu, player);
+  if (Math.random() < 0.01) useSkill2(cpu, player);
+  if (dist < 480) tryAttack(cpu, player, Math.random() < (CHARACTERS[cpu.charId].weapon.auto ? 0.6 : 0.12));
+
+  // タイマー更新
+  [player, cpu].forEach((f) => {
+    if (f.fireTimer > 0) f.fireTimer -= dt;
+    if (f.sk1Timer > 0) f.sk1Timer = Math.max(0, f.sk1Timer - dt);
+    if (f.sk2Timer > 0) f.sk2Timer = Math.max(0, f.sk2Timer - dt);
+    if (f.reloadTimer > 0) {
+      f.reloadTimer -= dt;
+      if (f.reloadTimer <= 0) f.ammo = CHARACTERS[f.charId].weapon.magSize;
+    }
+  });
 
   // 弾更新
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const p = projectiles[i];
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.life -= dt;
-
-    let remove = p.life <= 0 || p.x < 0 || p.x > canvas.width || p.y < 0 || p.y > canvas.height;
-    if (!remove && !p.pierce) {
-      for (const w of walls) {
-        if (rectCircleCollide(w.x, w.y, w.w, w.h, p.x, p.y, p.r)) {
-          remove = true;
-          break;
-        }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
+    let rem = p.life <= 0 || p.x < 0 || p.x > canvas.width || p.y < 0 || p.y > canvas.height;
+    if (!rem && !p.pierce) {
+      for (const w of match.map.walls) {
+        if (rectCircleCollide(w.x, w.y, w.w, w.h, p.x, p.y, p.r)) { rem = true; break; }
       }
     }
-    if (!remove && p.owner === "player" && !p.hitIds.has("dummy")) {
-      if (Math.hypot(p.x - dummy.x, p.y - dummy.y) <= p.r + dummy.r) {
-        let dmg = p.damage;
-        if (p.distanceBonus) {
-          const dist = Math.hypot(p.x - p.startX, p.y - p.startY);
-          dmg = Math.round(dmg * (1 + Math.min(1.5, dist / 350)));
-        }
-        damageDummy(dmg, p.distanceBonus ? "#faf089" : "#ffd166");
-        p.hitIds.add("dummy");
-        if (!p.pierce) remove = true;
-      }
+    const target = p.owner === "player" ? cpu : player;
+    const attacker = p.owner === "player" ? player : cpu;
+    if (!rem && !p.hit && Math.hypot(p.x - target.x, p.y - target.y) <= p.r + target.r) {
+      let dmg = p.damage;
+      if (p.distanceBonus) dmg = Math.round(dmg * (1 + Math.min(1.5, Math.hypot(p.x - p.startX, p.y - p.startY) / 350)));
+      applyDamage(target, attacker, dmg);
+      p.hit = true;
+      if (!p.pierce) rem = true;
     }
-    if (!remove && p.owner === "dummy") {
-      if (Math.hypot(p.x - player.x, p.y - player.y) <= p.r + player.r) {
-        damagePlayer(p.damage);
-        remove = true;
-      }
-    }
-    if (remove) projectiles.splice(i, 1);
+    if (rem) projectiles.splice(i, 1);
   }
 
-  // 斬撃エフェクト
-  for (let i = slashes.length - 1; i >= 0; i--) {
-    slashes[i].life -= dt;
-    if (slashes[i].life <= 0) slashes.splice(i, 1);
-  }
-
-  // 地雷
   for (let i = mines.length - 1; i >= 0; i--) {
     const m = mines[i];
-    if (m.armTimer > 0) m.armTimer -= dt;
-    else if (Math.hypot(m.x - dummy.x, m.y - dummy.y) <= m.r + dummy.r) {
-      damageDummy(m.damage, "#4fd1c5");
+    if (m.armTimer > 0) { m.armTimer -= dt; continue; }
+    const target = m.owner === "player" ? cpu : player;
+    if (Math.hypot(m.x - target.x, m.y - target.y) <= m.r + target.r) {
+      applyDamage(target, m.owner === "player" ? player : cpu, m.damage);
       mines.splice(i, 1);
     }
   }
-
-  // グレネード
   for (let i = grenades.length - 1; i >= 0; i--) {
-    const g = grenades[i];
-    g.t += dt;
+    const g = grenades[i]; g.t += dt;
     if (g.t >= g.duration) {
-      if (Math.hypot(g.tx - dummy.x, g.ty - dummy.y) <= g.blastR + dummy.r) {
-        damageDummy(g.damage, "#4fd1c5");
+      const target = g.owner === "player" ? cpu : player;
+      if (Math.hypot(g.tx - target.x, g.ty - target.y) <= g.blastR + target.r) {
+        applyDamage(target, g.owner === "player" ? player : cpu, g.damage);
       }
       slashes.push({ x: g.tx, y: g.ty, angle: 0, range: g.blastR, life: 0.25, isCircle: true });
       grenades.splice(i, 1);
     }
   }
-
-  // ダメージ表記
-  for (let i = floats.length - 1; i >= 0; i--) {
-    floats[i].y -= 35 * dt;
-    floats[i].life -= dt;
-    if (floats[i].life <= 0) floats.splice(i, 1);
-  }
+  for (let i = slashes.length - 1; i >= 0; i--) { slashes[i].life -= dt; if (slashes[i].life <= 0) slashes.splice(i, 1); }
+  for (let i = floats.length - 1; i >= 0; i--) { floats[i].y -= 35 * dt; floats[i].life -= dt; if (floats[i].life <= 0) floats.splice(i, 1); }
 
   updateHud();
 }
 
 function updateHud() {
-  const c = CHARACTERS[player.charId];
-  document.getElementById("hp-bar").style.width = `${(player.hp / player.openingHp) * 100}%`;
-  document.getElementById("hp-text").textContent = `${player.hp} / ${player.openingHp}`;
+  const m = Math.floor(match.timeLeft / 60);
+  const s = Math.floor(match.timeLeft % 60);
+  document.getElementById("timer-text").textContent = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  document.getElementById("score-text").textContent = match.rule.id === "zone"
+    ? `YOU ${Math.floor(match.playerZone)}% - ${Math.floor(match.cpuZone)}% CPU`
+    : `YOU ${match.playerKills} - ${match.cpuKills} CPU`;
 
+  document.getElementById("hp-bar").style.width = `${(player.hp / player.stats.openingHp) * 100}%`;
+  document.getElementById("hp-text").textContent = `${player.hp} / ${player.stats.openingHp}`;
   document.getElementById("guard-bar").style.width = `${(player.guardHp / player.guardMaxHp) * 100}%`;
-  document.getElementById("guard-text").textContent = player.guardBroken
-    ? "破壊済み（再使用不可）"
-    : `${player.guardHp} / ${player.guardMaxHp}`;
+  document.getElementById("guard-text").textContent = player.guardBroken ? "破壊済み" : `${player.guardHp} / ${player.guardMaxHp}`;
 
-  const ammoEl = document.getElementById("ammo-text");
-  if (c.weapon.magSize === Infinity) ammoEl.textContent = "∞";
-  else if (player.reloadTimer > 0) ammoEl.textContent = `リロード ${player.reloadTimer.toFixed(1)}s`;
-  else ammoEl.textContent = `${player.ammo} / ${c.weapon.magSize}`;
-
+  const w = CHARACTERS[player.charId].weapon;
+  document.getElementById("ammo-text").textContent = w.magSize === Infinity ? "∞" : player.reloadTimer > 0 ? `RL ${player.reloadTimer.toFixed(1)}s` : `${player.ammo}/${w.magSize}`;
   document.getElementById("sk1-text").textContent = player.sk1Timer > 0 ? `${player.sk1Timer.toFixed(1)}s` : "READY";
   document.getElementById("sk2-text").textContent = player.sk2Timer > 0 ? `${player.sk2Timer.toFixed(1)}s` : "READY";
 }
 
-// ---------- 描画 ----------
-function draw() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  // 壁
-  ctx.fillStyle = "#4a5568";
-  for (const w of walls) ctx.fillRect(w.x, w.y, w.w, w.h);
-
-  // 地雷
-  for (const m of mines) {
-    ctx.beginPath();
-    ctx.arc(m.x, m.y, 10, 0, Math.PI * 2);
-    ctx.fillStyle = m.armTimer > 0 ? "#718096" : "#e53e3e";
-    ctx.fill();
-  }
-
-  // グレネード
-  for (const g of grenades) {
-    const p = g.t / g.duration;
-    const x = g.x + (g.tx - g.x) * p;
-    const y = g.y + (g.ty - g.y) * p - Math.sin(p * Math.PI) * 55;
-    ctx.beginPath();
-    ctx.arc(g.tx, g.ty, g.blastR, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(79, 209, 197, 0.35)";
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x, y, 7, 0, Math.PI * 2);
-    ctx.fillStyle = "#38b2ac";
-    ctx.fill();
-  }
-
-  // ダミー
-  ctx.fillStyle = "#718096";
-  ctx.beginPath();
-  ctx.arc(dummy.x, dummy.y, dummy.r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "#1a202c";
-  ctx.fillRect(dummy.x - 24, dummy.y - 34, 48, 6);
-  ctx.fillStyle = "#f56565";
-  ctx.fillRect(dummy.x - 24, dummy.y - 34, 48 * (dummy.hp / dummy.maxHp), 6);
-
-  // プレイヤー
-  const c = CHARACTERS[player.charId];
+function drawFighter(f) {
   ctx.save();
-  ctx.translate(player.x, player.y);
-  ctx.rotate(player.angle);
-  ctx.fillStyle = c.color;
-  ctx.beginPath();
-  ctx.arc(0, 0, player.r, 0, Math.PI * 2);
-  ctx.fill();
-  // 向きインジケータ
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(8, -3, 14, 6);
+  ctx.translate(f.x, f.y);
+  ctx.rotate(f.angle);
+  ctx.fillStyle = CHARACTERS[f.charId].color;
+  ctx.beginPath(); ctx.arc(0, 0, f.r, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.fillRect(8, -3, 14, 6);
   ctx.restore();
-
-  // ガードリング
-  if (player.guardActive) {
-    ctx.beginPath();
-    ctx.arc(player.x, player.y, player.r + 8, 0, Math.PI * 2);
-    ctx.strokeStyle = "#63b3ed";
-    ctx.lineWidth = 4;
-    ctx.stroke();
-    ctx.lineWidth = 1;
+  if (f.guardActive) {
+    ctx.beginPath(); ctx.arc(f.x, f.y, f.r + 8, 0, Math.PI * 2);
+    ctx.strokeStyle = "#63b3ed"; ctx.lineWidth = 4; ctx.stroke(); ctx.lineWidth = 1;
   }
-
-  // 斬撃・爆発
-  for (const s of slashes) {
-    ctx.fillStyle = s.isCircle ? "rgba(79, 209, 197, 0.35)" : "rgba(255, 255, 255, 0.35)";
-    ctx.beginPath();
-    if (s.isCircle) {
-      ctx.arc(s.x, s.y, s.range, 0, Math.PI * 2);
-    } else {
-      ctx.moveTo(s.x, s.y);
-      ctx.arc(s.x, s.y, s.range, s.angle - 0.65, s.angle + 0.65);
-      ctx.closePath();
-    }
-    ctx.fill();
-  }
-
-  // 弾
-  for (const p of projectiles) {
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // ダメージ表記
-  ctx.font = "bold 14px sans-serif";
-  ctx.textAlign = "center";
-  for (const f of floats) {
-    ctx.fillStyle = f.color;
-    ctx.fillText(f.text, f.x, f.y);
-  }
+  ctx.fillStyle = "#1a202c"; ctx.fillRect(f.x - 22, f.y - 30, 44, 5);
+  ctx.fillStyle = f.isCpu ? "#f56565" : "#48bb78";
+  ctx.fillRect(f.x - 22, f.y - 30, 44 * (f.hp / f.stats.openingHp), 5);
 }
 
+function draw() {
+  if (mode !== "battle") return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (match.rule.id === "zone") {
+    const z = match.map.zone;
+    ctx.beginPath(); ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(99, 179, 237, 0.18)"; ctx.fill();
+    ctx.strokeStyle = "#63b3ed"; ctx.stroke();
+  }
+  ctx.fillStyle = "#4a5568";
+  for (const w of match.map.walls) ctx.fillRect(w.x, w.y, w.w, w.h);
+  for (const m of mines) {
+    ctx.beginPath(); ctx.arc(m.x, m.y, 10, 0, Math.PI * 2);
+    ctx.fillStyle = m.armTimer > 0 ? "#718096" : "#e53e3e"; ctx.fill();
+  }
+  for (const g of grenades) {
+    const p = g.t / g.duration;
+    ctx.beginPath(); ctx.arc(g.tx, g.ty, g.blastR, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(79, 209, 197, 0.35)"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(g.x + (g.tx - g.x) * p, g.y + (g.ty - g.y) * p - Math.sin(p * Math.PI) * 55, 7, 0, Math.PI * 2);
+    ctx.fillStyle = "#38b2ac"; ctx.fill();
+  }
+  drawFighter(cpu);
+  drawFighter(player);
+  for (const s of slashes) {
+    ctx.fillStyle = s.isCircle ? "rgba(79, 209, 197, 0.35)" : "rgba(255,255,255,0.35)";
+    ctx.beginPath();
+    if (s.isCircle) ctx.arc(s.x, s.y, s.range, 0, Math.PI * 2);
+    else { ctx.moveTo(s.x, s.y); ctx.arc(s.x, s.y, s.range, s.angle - 0.65, s.angle + 0.65); ctx.closePath(); }
+    ctx.fill();
+  }
+  for (const p of projectiles) {
+    ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.font = "bold 14px sans-serif"; ctx.textAlign = "center";
+  for (const f of floats) { ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y); }
+}
+
+renderLobby();
 function loop(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
