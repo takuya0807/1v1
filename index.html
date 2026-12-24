@@ -3,51 +3,106 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ブロスタ風 1v1 プロトタイプ (Phase 1-2)</title>
+  <title>ブロスタ風 1v1 (Phase 3-4)</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div id="ui-top">
-    <div class="char-select">
-      <span>キャラ切替:</span>
-      <button data-char="A" class="active">Type A (近距離/刀)</button>
-      <button data-char="B">Type B (バランス/拳銃)</button>
-      <button data-char="C">Type C (遠距離/LMG)</button>
+  <!-- ロビー / 育成画面 -->
+  <div id="lobby">
+    <header class="lobby-header">
+      <div class="profile">
+        <label>名前: <input id="username-input" type="text" maxlength="16" /></label>
+        <span class="badge">RP: <b id="rp-text">100</b></span>
+        <span class="badge">ガチャ回数: <b id="gacha-count">0</b></span>
+      </div>
+      <div class="items">
+        <span>経験値素材: <b id="exp-mat">0</b></span>
+        <span>スキル素材: <b id="skill-mat">0</b></span>
+        <button id="btn-gacha" class="accent">特性カードガチャ</button>
+      </div>
+    </header>
+
+    <div class="lobby-body">
+      <section class="panel">
+        <h3>キャラクター選択・育成</h3>
+        <div class="char-select">
+          <button data-char="A" class="active">Type A (近距離/刀)</button>
+          <button data-char="B">Type B (バランス/拳銃)</button>
+          <button data-char="C">Type C (遠距離/LMG)</button>
+        </div>
+        <div id="char-stats" class="stats-box"></div>
+        <div class="row-btns">
+          <button id="btn-lvup">キャラLv UP (素材1)</button>
+          <button id="btn-sklvup">スキルLv UP (素材1)</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h3>特性カードスロット (2個)</h3>
+        <div class="slots">
+          <label>スロット1: <select id="slot0"></select></label>
+          <label>スロット2: <select id="slot1"></select></label>
+        </div>
+        <div id="synergy-text" class="synergy-box">シナジー: なし</div>
+        <div id="gacha-log" class="gacha-log"></div>
+      </section>
     </div>
-    <button id="btn-reset">ダミー/状態リセット</button>
+
+    <div class="lobby-footer">
+      <button id="btn-start-cpu" class="primary">CPU対戦を開始する</button>
+    </div>
   </div>
 
-  <canvas id="game" width="960" height="540"></canvas>
+  <!-- 戦闘画面 -->
+  <div id="battle" class="hidden">
+    <div id="match-bar">
+      <span id="rule-text">ルール: -</span>
+      <span id="map-text">マップ: -</span>
+      <span id="timer-text">05:00</span>
+      <span id="score-text">YOU 0 - 0 CPU</span>
+      <button id="btn-quit">リタイア</button>
+    </div>
 
-  <div id="hud">
-    <div class="hud-box">
-      <div class="label">HP</div>
-      <div class="bar"><div id="hp-bar" class="fill hp"></div></div>
-      <div id="hp-text">1000 / 1000</div>
+    <canvas id="game" width="960" height="540"></canvas>
+
+    <div id="hud">
+      <div class="hud-box">
+        <div class="label">HP</div>
+        <div class="bar"><div id="hp-bar" class="fill hp"></div></div>
+        <div id="hp-text">0 / 0</div>
+      </div>
+      <div class="hud-box">
+        <div class="label">ガード [Shift]</div>
+        <div class="bar"><div id="guard-bar" class="fill guard"></div></div>
+        <div id="guard-text">0 / 0</div>
+      </div>
+      <div class="hud-box">
+        <div class="label">弾薬</div>
+        <div id="ammo-text">∞</div>
+      </div>
+      <div class="hud-box">
+        <div class="label">Sk-1 [R]</div>
+        <div id="sk1-text">READY</div>
+      </div>
+      <div class="hud-box">
+        <div class="label">Sk-2 [Q]</div>
+        <div id="sk2-text">READY</div>
+      </div>
     </div>
-    <div class="hud-box">
-      <div class="label">ガード [Shift]</div>
-      <div class="bar"><div id="guard-bar" class="fill guard"></div></div>
-      <div id="guard-text">500 / 500</div>
-    </div>
-    <div class="hud-box">
-      <div class="label">弾薬</div>
-      <div id="ammo-text">∞</div>
-    </div>
-    <div class="hud-box">
-      <div class="label">Sk-1 [R]</div>
-      <div id="sk1-text">READY</div>
-    </div>
-    <div class="hud-box">
-      <div class="label">Sk-2 [Q]</div>
-      <div id="sk2-text">READY</div>
-    </div>
+
+    <p class="help">
+      移動: <b>WASD</b> ／ 攻撃: <b>左クリック or Space</b> ／ Sk-1: <b>R</b> ／ Sk-2: <b>Q</b> ／ ガード: <b>Shift</b>
+    </p>
   </div>
 
-  <p class="help">
-    移動: <b>WASD</b> ／ 攻撃: <b>左クリック or Space</b>（照準はマウス） ／
-    Sk-1: <b>R</b> ／ Sk-2: <b>Q</b> ／ ガード: <b>Shift</b>
-  </p>
+  <!-- リザルト -->
+  <div id="result-modal" class="hidden">
+    <div class="result-card">
+      <h2 id="result-title">VICTORY!</h2>
+      <p id="result-detail"></p>
+      <button id="btn-back-lobby" class="primary">ロビーへ戻る</button>
+    </div>
+  </div>
 
   <script type="module" src="src/main.js"></script>
 </body>
