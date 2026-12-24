@@ -9,13 +9,8 @@ body {
   padding: 16px;
   gap: 10px;
 }
-#ui-top {
-  width: 960px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.char-select { display: flex; gap: 8px; align-items: center; }
+.hidden { display: none !important; }
+
 button {
   background: #2d3748;
   color: #fff;
@@ -26,37 +21,61 @@ button {
 }
 button:hover { background: #3b475c; }
 button.active { background: #3182ce; border-color: #63b3ed; }
+button.primary { background: #38a169; border-color: #68d391; font-size: 15px; padding: 10px 24px; font-weight: bold; }
+button.accent { background: #d69e2e; color: #1a202c; border-color: #f6e05e; font-weight: bold; }
 
-canvas {
-  background: #273043;
-  border: 3px solid #4a5568;
-  border-radius: 8px;
-  cursor: crosshair;
+/* ロビー */
+#lobby { width: 960px; display: flex; flex-direction: column; gap: 14px; }
+.lobby-header {
+  display: flex; justify-content: space-between; align-items: center;
+  background: #242b38; padding: 12px 16px; border-radius: 8px; border: 1px solid #3a4457;
 }
+.profile, .items { display: flex; gap: 12px; align-items: center; font-size: 13px; }
+#username-input {
+  background: #141821; color: #fff; border: 1px solid #4a5568;
+  padding: 4px 8px; border-radius: 4px; width: 130px;
+}
+.badge { background: #141821; padding: 4px 10px; border-radius: 99px; border: 1px solid #4a5568; }
+.lobby-body { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.panel {
+  background: #242b38; border: 1px solid #3a4457; border-radius: 8px;
+  padding: 14px; display: flex; flex-direction: column; gap: 10px;
+}
+.char-select { display: flex; gap: 6px; flex-wrap: wrap; }
+.stats-box, .synergy-box {
+  background: #141821; border-radius: 6px; padding: 10px; font-size: 13px; line-height: 1.6;
+}
+.row-btns { display: flex; gap: 8px; }
+.slots { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+select {
+  background: #141821; color: #fff; border: 1px solid #4a5568;
+  padding: 5px 8px; border-radius: 4px; margin-left: 6px;
+}
+.gacha-log { font-size: 12px; color: #f6e05e; min-height: 18px; }
+.lobby-footer { display: flex; justify-content: center; margin-top: 4px; }
 
-#hud {
-  width: 960px;
-  display: grid;
-  grid-template-columns: 2fr 2fr 1.2fr 1fr 1fr;
-  gap: 10px;
+/* 戦闘 */
+#battle { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+#match-bar {
+  width: 960px; display: flex; justify-content: space-between; align-items: center;
+  background: #242b38; padding: 8px 14px; border-radius: 6px; border: 1px solid #3a4457; font-size: 14px;
 }
-.hud-box {
-  background: #242b38;
-  border: 1px solid #3a4457;
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 13px;
-}
+canvas { background: #273043; border: 3px solid #4a5568; border-radius: 8px; cursor: crosshair; }
+#hud { width: 960px; display: grid; grid-template-columns: 2fr 2fr 1.2fr 1fr 1fr; gap: 10px; }
+.hud-box { background: #242b38; border: 1px solid #3a4457; border-radius: 6px; padding: 8px 10px; font-size: 13px; }
 .label { color: #a0aec0; font-size: 11px; margin-bottom: 4px; }
-.bar {
-  width: 100%;
-  height: 10px;
-  background: #141821;
-  border-radius: 4px;
-  overflow: hidden;
-  margin-bottom: 4px;
-}
+.bar { width: 100%; height: 10px; background: #141821; border-radius: 4px; overflow: hidden; margin-bottom: 4px; }
 .fill { height: 100%; transition: width 0.08s linear; }
 .fill.hp { background: #48bb78; }
 .fill.guard { background: #4299e1; }
 .help { font-size: 12px; color: #cbd5e0; }
+
+/* リザルト */
+#result-modal {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72);
+  display: flex; align-items: center; justify-content: center;
+}
+.result-card {
+  background: #242b38; border: 2px solid #4a5568; border-radius: 10px;
+  padding: 28px 40px; text-align: center; display: flex; flex-direction: column; gap: 14px;
+}
