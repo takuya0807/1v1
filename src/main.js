@@ -2,6 +2,8 @@ import { CHARACTERS, POWER, calcDamage } from "./constants.js";
 import { MAPS } from "./maps.js";
 import { CARDS, CARD_IDS, calcStats } from "./cards.js";
 import { loadSave, persistSave, levelUpChar, levelUpSkill, pullGacha, applyMatchResult } from "./storage.js";
+import { NetManager, findOrCreateAutoMatch } from "./net.js";
+
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
@@ -16,6 +18,9 @@ const RULES = [
 ];
 
 // 試合状態
+let isOnline = false;
+let netSyncTimer = 0;
+const netStatusEl = document.getElementById("net-status");
 let match = null;
 let player = null;
 let cpu = null;
@@ -74,6 +79,67 @@ function renderLobby() {
     ? `シナジー発動: 【${st.synergy.name}】 ${st.synergy.desc}`
     : "シナジー: なし";
 }
+function getMyProfile() {
+  const ch = save.chars[save.selectedChar];
+  return {
+    username: save.username,
+    charId: save.selectedChar,
+    level: ch.level,
+    skillLevel: ch.skillLevel,
+    slots: ch.slots,
+  };
+}
+
+const net = new NetManager({
+  onStatus: (msg) => { netStatusEl.textContent = msg; },
+  onMatchReady: (role, enemyProfile) => {
+    isOnline = true;
+    if (role === "host") {
+      const rule = RULES[Math.floor(Math.random() * RULES.length)];
+      const map = MAPS[Math.floor(Math.random() * MAPS.length)];
+      net.send({ type: "init", rule, map, enemyProfile: getMyProfile() });
+      startMatch({ online: true, role, enemyProfile, rule, map });
+    }
+  },
+  onData: (msg) => {
+    if (msg.type === "init" && mode === "lobby") {
+      isOnline = true;
+      startMatch({ online: true, role: "guest", enemyProfile: msg.enemyProfile, rule: msg.rule, map: msg.map });
+    } else if (msg.type === "state" && cpu) {
+      cpu.x = msg.x;
+      cpu.y = msg.y;
+      cpu.angle = msg.angle;
+      cpu.hp = msg.hp;
+      cpu.guardActive = msg.guardActive;
+      cpu.guardBroken = msg.guardBroken;
+    } else if (msg.type === "shoot" && cpu) {
+      tryAttack(cpu, player, true);
+    } else if (msg.type === "sk1" && cpu) {
+      useSkill1(cpu, player);
+    } else if (msg.type === "sk2" && cpu) {
+      useSkill2(cpu, player);
+    } else if (msg.type === "result") {
+      finishMatch(!msg.isWinner, "相手が試合を終了しました");
+    }
+  },
+  onDisconnect: () => {
+    if (mode === "battle" && isOnline) {
+      finishMatch(true, "相手が切断しました（不戦勝）");
+    }
+  },
+});
+
+document.getElementById("btn-create-room").addEventListener("click", () => {
+  const code = document.getElementById("room-code-input").value.trim() || "1234";
+  net.createRoom(code, getMyProfile());
+});
+document.getElementById("btn-join-room").addEventListener("click", () => {
+  const code = document.getElementById("room-code-input").value.trim() || "1234";
+  net.joinRoom(code, getMyProfile());
+});
+document.getElementById("btn-auto-match").addEventListener("click", () => {
+  findOrCreateAutoMatch(net, getMyProfile(), (msg) => { netStatusEl.textContent = msg; });
+});
 
 document.getElementById("username-input").addEventListener("change", (e) => {
   save.username = e.target.value.trim() || "Player";
@@ -146,39 +212,38 @@ function createFighter(charId, level, skillLevel, slots, x, y, isCpu) {
   };
 }
 
-function startMatch() {
-  const rule = RULES[Math.floor(Math.random() * RULES.length)];
-  const map = MAPS[Math.floor(Math.random() * MAPS.length)];
-  match = {
-    rule,
-    map,
-    timeLeft: 300, // 5分
-    playerKills: 0,
-    cpuKills: 0,
-    playerZone: 0,
-    cpuZone: 0,
-  };
+function startMatch(opts = null) {
+  isOnline = Boolean(opts?.online);
+  const rule = opts?.rule || RULES[Math.floor(Math.random() * RULES.length)];
+  const map = opts?.map || MAPS[Math.floor(Math.random() * MAPS.length)];
+  match = { rule, map, timeLeft: 300, playerKills: 0, cpuKills: 0, playerZone: 0, cpuZone: 0 };
 
   const pSave = save.chars[save.selectedChar];
-  player = createFighter(save.selectedChar, pSave.level, pSave.skillLevel, pSave.slots, 100, canvas.height / 2, false);
+  const isGuest = opts?.role === "guest";
+  player = createFighter(
+    save.selectedChar, pSave.level, pSave.skillLevel, pSave.slots,
+    isGuest ? canvas.width - 100 : 100, canvas.height / 2, false
+  );
 
-  // CPUはキャラ・Lv・スキルLv・特性カードすべてランダム
-  const charIds = ["A", "B", "C"];
-  const cpuChar = charIds[Math.floor(Math.random() * charIds.length)];
-  const cpuLv = Math.max(1, Math.min(100, pSave.level + Math.floor(Math.random() * 11 - 5)));
-  const cpuSkLv = 1 + Math.floor(Math.random() * 5);
-  const cpuSlots = [
-    CARD_IDS[Math.floor(Math.random() * CARD_IDS.length)],
-    CARD_IDS[Math.floor(Math.random() * CARD_IDS.length)],
-  ];
-  cpu = createFighter(cpuChar, cpuLv, cpuSkLv, cpuSlots, canvas.width - 100, canvas.height / 2, true);
+  if (isOnline && opts.enemyProfile) {
+    const ep = opts.enemyProfile;
+    cpu = createFighter(
+      ep.charId, ep.level, ep.skillLevel, ep.slots,
+      isGuest ? 100 : canvas.width - 100, canvas.height / 2, true
+    );
+  } else {
+    const charIds = ["A", "B", "C"];
+    const cpuChar = charIds[Math.floor(Math.random() * charIds.length)];
+    const cpuLv = Math.max(1, Math.min(100, pSave.level + Math.floor(Math.random() * 11 - 5)));
+    const cpuSkLv = 1 + Math.floor(Math.random() * 5);
+    const cpuSlots = [
+      CARD_IDS[Math.floor(Math.random() * CARD_IDS.length)],
+      CARD_IDS[Math.floor(Math.random() * CARD_IDS.length)],
+    ];
+    cpu = createFighter(cpuChar, cpuLv, cpuSkLv, cpuSlots, canvas.width - 100, canvas.height / 2, true);
+  }
 
-  projectiles = [];
-  slashes = [];
-  mines = [];
-  grenades = [];
-  floats = [];
-
+  projectiles = []; slashes = []; mines = []; grenades = []; floats = [];
   document.getElementById("rule-text").textContent = `ルール: ${rule.name}`;
   document.getElementById("map-text").textContent = `マップ: ${map.name}`;
   elLobby.classList.add("hidden");
@@ -313,6 +378,7 @@ function tryAttack(f, enemy, wantShoot) {
     const spread = (Math.random() - 0.5) * 0.08;
     spawnBullet(f.x, f.y, f.angle + spread, 720, calcDamage(at, 0.7), f.isCpu ? "cpu" : "player", false, 4, "#4fd1c5");
   }
+  if (isOnline && !f.isCpu) net.send({ type: "shoot" });
 }
 
 function useSkill1(f, enemy) {
@@ -332,6 +398,7 @@ function useSkill1(f, enemy) {
   } else {
     mines.push({ x: f.x, y: f.y, r: 24, damage: dmg, owner: f.isCpu ? "cpu" : "player", armTimer: 0.6 });
   }
+  if (isOnline && !f.isCpu) net.send({ type: "sk1" });
 }
 
 function useSkill2(f, enemy) {
@@ -350,6 +417,7 @@ function useSkill2(f, enemy) {
   } else {
     grenades.push({ x: f.x, y: f.y, tx: f.isCpu ? enemy.x : mouse.x, ty: f.isCpu ? enemy.y : mouse.y, t: 0, duration: 0.65, damage: dmg, blastR: 85, owner: f.isCpu ? "cpu" : "player" });
   }
+  if (isOnline && !f.isCpu) net.send({ type: "sk2" });
 }
 
 // ---------- 更新 ----------
@@ -398,21 +466,36 @@ function update(dt) {
   mouse.clicked = false;
 
   // CPU AI（人の動きに似せて間合い管理・ストレイフ・スキル使用）
-  cpu.angle = Math.atan2(player.y - cpu.y, player.x - cpu.x);
-  cpu.aiSwitchTimer -= dt;
-  if (cpu.aiSwitchTimer <= 0) { cpu.aiSwitchTimer = 1.2 + Math.random() * 1.5; cpu.aiStrafeDir *= -1; }
-  const dist = Math.hypot(player.x - cpu.x, player.y - cpu.y);
-  const idealDist = cpu.charId === "A" ? 80 : cpu.charId === "B" ? 240 : 340;
-  let cmx = Math.cos(cpu.angle + Math.PI / 2) * cpu.aiStrafeDir * 0.7;
-  let cmy = Math.sin(cpu.angle + Math.PI / 2) * cpu.aiStrafeDir * 0.7;
-  if (dist > idealDist + 30) { cmx += Math.cos(cpu.angle); cmy += Math.sin(cpu.angle); }
-  else if (dist < idealDist - 40) { cmx -= Math.cos(cpu.angle); cmy -= Math.sin(cpu.angle); }
-  const clen = Math.hypot(cmx, cmy) || 1;
-  moveWithWalls(cpu, (cmx / clen) * cpu.stats.speed * 0.85 * dt, (cmy / clen) * cpu.stats.speed * 0.85 * dt);
-  if (Math.random() < 0.015) useSkill1(cpu, player);
-  if (Math.random() < 0.01) useSkill2(cpu, player);
-  if (dist < 480) tryAttack(cpu, player, Math.random() < (CHARACTERS[cpu.charId].weapon.auto ? 0.6 : 0.12));
-
+  if (!isOnline) {
+    cpu.angle = Math.atan2(player.y - cpu.y, player.x - cpu.x);
+    cpu.aiSwitchTimer -= dt;
+    if (cpu.aiSwitchTimer <= 0) { cpu.aiSwitchTimer = 1.2 + Math.random() * 1.5; cpu.aiStrafeDir *= -1; }
+    const dist = Math.hypot(player.x - cpu.x, player.y - cpu.y);
+    const idealDist = cpu.charId === "A" ? 80 : cpu.charId === "B" ? 240 : 340;
+    let cmx = Math.cos(cpu.angle + Math.PI / 2) * cpu.aiStrafeDir * 0.7;
+    let cmy = Math.sin(cpu.angle + Math.PI / 2) * cpu.aiStrafeDir * 0.7;
+    if (dist > idealDist + 30) { cmx += Math.cos(cpu.angle); cmy += Math.sin(cpu.angle); }
+    else if (dist < idealDist - 40) { cmx -= Math.cos(cpu.angle); cmy -= Math.sin(cpu.angle); }
+    const clen = Math.hypot(cmx, cmy) || 1;
+    moveWithWalls(cpu, (cmx / clen) * cpu.stats.speed * 0.85 * dt, (cmy / clen) * cpu.stats.speed * 0.85 * dt);
+    if (Math.random() < 0.015) useSkill1(cpu, player);
+    if (Math.random() < 0.01) useSkill2(cpu, player);
+    if (dist < 480) tryAttack(cpu, player, Math.random() < (CHARACTERS[cpu.charId].weapon.auto ? 0.6 : 0.12));
+  } else {
+    netSyncTimer += dt;
+    if (netSyncTimer >= 0.05) {
+      netSyncTimer = 0;
+      net.send({
+        type: "state",
+        x: player.x,
+        y: player.y,
+        angle: player.angle,
+        hp: player.hp,
+        guardActive: player.guardActive,
+        guardBroken: player.guardBroken,
+      });
+    }
+  }
   // タイマー更新
   [player, cpu].forEach((f) => {
     if (f.fireTimer > 0) f.fireTimer -= dt;
