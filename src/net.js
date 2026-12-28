@@ -90,7 +90,7 @@ export class NetManager {
 // ---------- Firebase Realtime Database 簡易自動マッチング ----------
 // ※使う場合は Firebase コンソールで Realtime Database を作成し、
 //   下の FIREBASE_DB_URL に自分のデータベースURLを入れてください。
-export const FIREBASE_DB_URL = ""; // 例: "https://your-project-default-rtdb.firebaseio.com"
+export const FIREBASE_DB_URL = "https://first-onlinegame-default-rtdb.firebaseio.com"; // 例: "https://your-project-default-rtdb.firebaseio.com"
 
 export async function findOrCreateAutoMatch(net, myProfile, onStatus) {
   if (!FIREBASE_DB_URL) {
