@@ -24,7 +24,26 @@
       </div>
     </header>
 
-    <div class="lobby-body">
+    <!-- タブ切替 -->
+    <div class="lobby-tabs">
+      <button class="tab-btn active" data-tab="home">出陣ロビー</button>
+      <button class="tab-btn" data-tab="train">キャラ育成</button>
+      <button class="tab-btn" data-tab="cards">カード・ガチャ</button>
+    </div>
+
+    <!-- タブ1：出陣ロビー（中央はイラスト保留） -->
+    <div class="tab-pane" data-pane="home">
+      <div class="center-stage">
+        <div id="rank-badge" class="rank-badge">銅・ブロンズ (100 RP)</div>
+        <p style="margin-top: 12px; color: #b8aa96; font-size: 13px;">
+          ※ ここにキャラクターイラストを配置予定（保留）
+        </p>
+        <p id="home-char-name" style="margin-top: 6px; font-weight: bold; color: #d4a64a;"></p>
+      </div>
+    </div>
+
+    <!-- タブ2：キャラ育成 -->
+    <div class="tab-pane hidden" data-pane="train">
       <section class="panel">
         <h3>キャラクター選択・育成</h3>
         <div class="char-select">
@@ -38,7 +57,10 @@
           <button id="btn-sklvup">スキルLv UP (素材1)</button>
         </div>
       </section>
+    </div>
 
+    <!-- タブ3：カード・ガチャ -->
+    <div class="tab-pane hidden" data-pane="cards">
       <section class="panel">
         <h3>特性カードスロット (2個)</h3>
         <div class="slots">
@@ -47,14 +69,18 @@
         </div>
         <div id="synergy-text" class="synergy-box">シナジー: なし</div>
         <div id="gacha-log" class="gacha-log"></div>
+        <div class="gacha-card-stage">
+          <div id="gacha-card" class="gacha-card hidden"></div>
+        </div>
       </section>
     </div>
 
+    <!-- オンライン対戦 -->
     <div class="panel">
       <h3>オンライン対戦（PeerJS / 自動マッチング）</h3>
       <div class="row-btns" style="flex-wrap: wrap; align-items: center;">
         <input id="room-code-input" type="text" placeholder="合言葉 (例: 1234)" maxlength="16"
-               style="background:#141821;color:#fff;border:1px solid #4a5568;padding:6px 10px;border-radius:6px;" />
+               style="background:#141311;color:#fff;border:1px solid #4a4035;padding:6px 10px;border-radius:6px;" />
         <button id="btn-create-room">ルーム作成</button>
         <button id="btn-join-room">ルーム参加</button>
         <button id="btn-auto-match" class="accent">自動マッチング</button>
@@ -94,13 +120,13 @@
         <div class="label">弾薬</div>
         <div id="ammo-text">∞</div>
       </div>
-      <div class="hud-box">
+      <div class="hud-box" style="text-align: center;">
         <div class="label">Sk-1 [R]</div>
-        <div id="sk1-text">READY</div>
+        <div id="sk1-orb" class="skill-orb"><span id="sk1-text">READY</span></div>
       </div>
-      <div class="hud-box">
+      <div class="hud-box" style="text-align: center;">
         <div class="label">Sk-2 [Q]</div>
-        <div id="sk2-text">READY</div>
+        <div id="sk2-orb" class="skill-orb"><span id="sk2-text">READY</span></div>
       </div>
     </div>
 
