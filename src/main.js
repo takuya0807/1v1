@@ -7,6 +7,10 @@ import { NetManager, findOrCreateAutoMatch } from "./net.js";
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
+let shakeTimer = 0;
+let shakePower = 0;
+let particles = []; // ガード破壊の破片など
+
 
 let save = loadSave();
 let mode = "lobby"; // "lobby" | "battle"
@@ -33,12 +37,32 @@ let floats = [];
 const keys = {};
 const mouse = { x: canvas.width / 2, y: canvas.height / 2, down: false, clicked: false };
 
+function triggerShake(power = 8, duration = 0.22) {
+  shakePower = power;
+  shakeTimer = duration;
+}
+
+function spawnParticles(x, y, color, count = 14) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 90 + Math.random() * 190;
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.45, color });
+  }
+}
+
+function getRankBadge(rp) {
+  if (rp >= 400) return { label: `師範・マスター (${rp} RP)`, cls: "master" };
+  if (rp >= 250) return { label: `金・ゴールド (${rp} RP)`, cls: "gold" };
+  if (rp >= 150) return { label: `銀・シルバー (${rp} RP)`, cls: "silver" };
+  return { label: `銅・ブロンズ (${rp} RP)`, cls: "" };
+}
 // ---------- ロビーUI ----------
 const elLobby = document.getElementById("lobby");
 const elBattle = document.getElementById("battle");
 const elResult = document.getElementById("result-modal");
 const elSlot0 = document.getElementById("slot0");
 const elSlot1 = document.getElementById("slot1");
+
 
 function renderLobby() {
   document.getElementById("username-input").value = save.username;
@@ -78,7 +102,23 @@ function renderLobby() {
   document.getElementById("synergy-text").textContent = st.synergy
     ? `シナジー発動: 【${st.synergy.name}】 ${st.synergy.desc}`
     : "シナジー: なし";
+  const rb = getRankBadge(save.rp);
+  const badgeEl = document.getElementById("rank-badge");
+  if (badgeEl) { badgeEl.textContent = rb.label; badgeEl.className = `rank-badge ${rb.cls}`; }
+  const homeChar = document.getElementById("home-char-name");
+  if (homeChar) homeChar.textContent = `出陣キャラ: ${CHARACTERS[save.selectedChar].name}`;
+
+  const synBox = document.getElementById("synergy-text");
+  if (synBox) synBox.classList.toggle("active", Boolean(st.synergy));
 }
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".tab-pane").forEach((p) => p.classList.add("hidden"));
+    btn.classList.add("active");
+    document.querySelector(`[data-pane="${btn.dataset.tab}"]`).classList.remove("hidden");
+  });
+});
 function getMyProfile() {
   const ch = save.chars[save.selectedChar];
   return {
@@ -89,6 +129,7 @@ function getMyProfile() {
     slots: ch.slots,
   };
 }
+
 
 const net = new NetManager({
   onStatus: (msg) => { netStatusEl.textContent = msg; },
@@ -160,6 +201,14 @@ document.getElementById("btn-sklvup").addEventListener("click", () => {
 });
 document.getElementById("btn-gacha").addEventListener("click", () => {
   const id = pullGacha(save);
+  const cardEl = document.getElementById("gacha-card");
+  const groupClass = { "攻": "atk", "体": "hp", "防": "def", "技": "sk", "足": "spd", "反": "rev" };
+  if (cardEl) {
+    cardEl.className = `gacha-card card-chip ${groupClass[CARDS[id].group] || ""}`;
+    cardEl.textContent = `【${CARDS[id].name}】 ${CARDS[id].desc}`;
+    void cardEl.offsetWidth; // アニメーション再再生
+    cardEl.classList.add("flip");
+  }
   document.getElementById("gacha-log").textContent = `ガチャ結果: 【${CARDS[id].name}】 ${CARDS[id].desc} を獲得！`;
   renderLobby();
 });
@@ -322,6 +371,8 @@ function applyDamage(target, attacker, rawAmount, color = "#ffd166") {
     if (target.guardHp <= 0) {
       target.guardHp = 0;
       target.guardBroken = true;
+      triggerShake(10, 0.25);
+      spawnParticles(target.x, target.y, "#63b3ed", 18);
       target.guardActive = false;
       addFloat(target.x, target.y - 44, "BREAK!", "#fc8181");
     }
@@ -552,6 +603,12 @@ function update(dt) {
   for (let i = slashes.length - 1; i >= 0; i--) { slashes[i].life -= dt; if (slashes[i].life <= 0) slashes.splice(i, 1); }
   for (let i = floats.length - 1; i >= 0; i--) { floats[i].y -= 35 * dt; floats[i].life -= dt; if (floats[i].life <= 0) floats.splice(i, 1); }
 
+  if (shakeTimer > 0) shakeTimer = Math.max(0, shakeTimer - dt);
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const pt = particles[i];
+    pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.life -= dt;
+    if (pt.life <= 0) particles.splice(i, 1);
+  }
   updateHud();
 }
 
@@ -572,6 +629,10 @@ function updateHud() {
   document.getElementById("ammo-text").textContent = w.magSize === Infinity ? "∞" : player.reloadTimer > 0 ? `RL ${player.reloadTimer.toFixed(1)}s` : `${player.ammo}/${w.magSize}`;
   document.getElementById("sk1-text").textContent = player.sk1Timer > 0 ? `${player.sk1Timer.toFixed(1)}s` : "READY";
   document.getElementById("sk2-text").textContent = player.sk2Timer > 0 ? `${player.sk2Timer.toFixed(1)}s` : "READY";
+  const sk1Deg = Math.round((player.sk1Timer / player.stats.sk1Cd) * 360);
+  const sk2Deg = Math.round((player.sk2Timer / player.stats.sk2Cd) * 360);
+  document.getElementById("sk1-orb").style.setProperty("--cd-deg", `${sk1Deg}deg`);
+  document.getElementById("sk2-orb").style.setProperty("--cd-deg", `${sk2Deg}deg`);
 }
 
 function drawFighter(f) {
@@ -589,17 +650,44 @@ function drawFighter(f) {
   ctx.fillStyle = "#1a202c"; ctx.fillRect(f.x - 22, f.y - 30, 44, 5);
   ctx.fillStyle = f.isCpu ? "#f56565" : "#48bb78";
   ctx.fillRect(f.x - 22, f.y - 30, 44 * (f.hp / f.stats.openingHp), 5);
+  // 頭上：ガード残量ゲージ（極細）
+  if (!f.guardBroken) {
+    ctx.fillStyle = "#141311";
+    ctx.fillRect(f.x - 22, f.y - 24, 44, 3);
+    ctx.fillStyle = "#63b3ed";
+    ctx.fillRect(f.x - 22, f.y - 24, 44 * (f.guardHp / f.guardMaxHp), 3);
+  }
+// プレイヤーのみ弾薬の区切り目盛り表示
+  if (!f.isCpu) {
+    const mag = CHARACTERS[f.charId].weapon.magSize;
+    if (mag !== Infinity && mag <= 12) {
+      const segW = 44 / mag;
+      for (let i = 0; i < mag; i++) {
+        ctx.fillStyle = i < f.ammo ? "#d4a64a" : "#2b2620";
+        ctx.fillRect(f.x - 22 + i * segW, f.y - 36, segW - 1, 3);
+      }
+    }
+  }
 }
 
 function draw() {
   if (mode !== "battle") return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.save();
+  if (shakeTimer > 0) {
+    ctx.translate((Math.random() - 0.5) * shakePower * 2, (Math.random() - 0.5) * shakePower * 2);
+  }
 
   if (match.rule.id === "zone") {
     const z = match.map.zone;
+    const inZone = Math.hypot(player.x - z.x, player.y - z.y) <= z.r;
     ctx.beginPath(); ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(99, 179, 237, 0.18)"; ctx.fill();
-    ctx.strokeStyle = "#63b3ed"; ctx.stroke();
+    ctx.fillStyle = inZone ? "rgba(212, 166, 74, 0.28)" : "rgba(212, 166, 74, 0.12)";
+    ctx.fill();
+    ctx.strokeStyle = inZone ? "#f6e05e" : "#d4a64a";
+    ctx.lineWidth = inZone ? 4 : 2;
+    ctx.stroke();
+    ctx.lineWidth = 1;
   }
   ctx.fillStyle = "#4a5568";
   for (const w of match.map.walls) ctx.fillRect(w.x, w.y, w.w, w.h);
@@ -628,6 +716,13 @@ function draw() {
   }
   ctx.font = "bold 14px sans-serif"; ctx.textAlign = "center";
   for (const f of floats) { ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y); }
+    for (const pt of particles) {
+      ctx.fillStyle = pt.color;
+      ctx.globalAlpha = Math.max(0, pt.life * 2);
+      ctx.fillRect(pt.x, pt.y, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
 }
 
 renderLobby();
