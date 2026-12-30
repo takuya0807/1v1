@@ -11,6 +11,17 @@ let shakeTimer = 0;
 let shakePower = 0;
 let particles = []; // ガード破壊の破片など
 
+let flashes = []; // マズルフラッシュ用
+let petals = Array.from({ length: 18 }, () => ({
+  x: Math.random() * canvas.width,
+  y: Math.random() * canvas.height,
+  vx: -18 - Math.random() * 20,
+  vy: 14 + Math.random() * 22,
+  size: 2 + Math.random() * 3,
+  rot: Math.random() * Math.PI * 2,
+  vrot: (Math.random() - 0.5) * 2,
+  color: Math.random() < 0.6 ? "rgba(244, 180, 180, 0.45)" : "rgba(212, 166, 74, 0.35)",
+}));
 
 let save = loadSave();
 let mode = "lobby"; // "lobby" | "battle"
@@ -238,6 +249,7 @@ function createFighter(charId, level, skillLevel, slots, x, y, isCpu) {
     charId,
     level,
     skillLevel,
+    hitFlash: 0,
     x, y,
     r: 18,
     angle: isCpu ? Math.PI : 0,
@@ -255,6 +267,7 @@ function createFighter(charId, level, skillLevel, slots, x, y, isCpu) {
     dashTimer: 0,
     dashVx: 0,
     dashVy: 0,
+    subWeapon: "pistol",
     // CPU用
     aiStrafeDir: 1,
     aiSwitchTimer: 1.5,
@@ -319,6 +332,10 @@ window.addEventListener("keydown", (e) => {
     if (k === " ") mouse.clicked = true;
     if (k === "r") useSkill1(player, cpu);
     if (k === "q") useSkill2(player, cpu);
+    if (k === "e" && player.charId === "B") {
+      player.subWeapon = player.subWeapon === "pistol" ? "dagger" : "pistol";
+      addFloat(player.x, player.y - 34, player.subWeapon === "pistol" ? "拳銃" : "短剣", "#ecc94b");
+    }
   }
   keys[k] = true;
 });
@@ -379,6 +396,7 @@ function applyDamage(target, attacker, rawAmount, color = "#ffd166") {
     return;
   }
   target.hp = Math.max(0, target.hp - amount);
+  target.hitFlash = 0.09;
   addFloat(target.x, target.y - 24, `-${amount}`, color);
 
   if (target.hp === 0) {
@@ -398,8 +416,20 @@ function applyDamage(target, attacker, rawAmount, color = "#ffd166") {
 function spawnBullet(x, y, angle, speed, damage, owner, pierce = false, r = 5, color = "#fff", extra = {}) {
   projectiles.push({
     x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
-    startX: x, startY: y, damage, owner, pierce, hit: false, r, color, life: 2.0, ...extra,
+    startX: x, startY: y, damage, owner, pierce, hit: false, r, color, life: 2.0,
+    trail: [{ x, y }],
+    ...extra,
   });
+  // マズルフラッシュ（銃口の光）
+  if (!extra.isCrescent) {
+    flashes.push({
+      x: x + Math.cos(angle) * 20,
+      y: y + Math.sin(angle) * 20,
+      r: 12,
+      life: 0.07,
+      color,
+    });
+  }
 }
 
 function tryAttack(f, enemy, wantShoot) {
@@ -407,16 +437,19 @@ function tryAttack(f, enemy, wantShoot) {
   const w = c.weapon;
   if (!wantShoot || f.fireTimer > 0 || f.reloadTimer > 0) return;
 
-  if (w.magSize !== Infinity) {
+  const isDagger = f.charId === "B" && f.subWeapon === "dagger";
+
+  // 短剣時は弾薬を消費せず、リロードもしない
+  if (!isDagger && w.magSize !== Infinity) {
     if (f.ammo <= 0) { f.reloadTimer = w.reloadTime; return; }
     f.ammo--;
     if (f.ammo === 0) f.reloadTimer = w.reloadTime;
   }
-  f.fireTimer = w.fireRate;
+  f.fireTimer = isDagger ? 0.28 : w.fireRate;
   const at = getEffectiveAt(f);
 
   if (f.charId === "A") {
-    const range = 70;
+    const range = 85; // ← Type A（刀）のリーチはここで調整
     slashes.push({ x: f.x, y: f.y, angle: f.angle, range, life: 0.14 });
     if (Math.hypot(enemy.x - f.x, enemy.y - f.y) <= range + enemy.r) {
       let diff = Math.abs(Math.atan2(enemy.y - f.y, enemy.x - f.x) - f.angle);
@@ -424,12 +457,21 @@ function tryAttack(f, enemy, wantShoot) {
       if (diff < Math.PI / 2.2) applyDamage(enemy, f, calcDamage(at, 1.0));
     }
   } else if (f.charId === "B") {
-    spawnBullet(f.x, f.y, f.angle, 680, calcDamage(at, 1.0), f.isCpu ? "cpu" : "player", false, 5, "#ecc94b");
+    if (isDagger) {
+      const range = 55; // ← Type B（短剣）のリーチはここで調整
+      slashes.push({ x: f.x, y: f.y, angle: f.angle, range, life: 0.12 });
+      if (Math.hypot(enemy.x - f.x, enemy.y - f.y) <= range + enemy.r) {
+        let diff = Math.abs(Math.atan2(enemy.y - f.y, enemy.x - f.x) - f.angle);
+        if (diff > Math.PI) diff = Math.PI * 2 - diff;
+        if (diff < Math.PI / 2.4) applyDamage(enemy, f, calcDamage(at, 1.15), "#faf089");
+      }
+    } else {
+      spawnBullet(f.x, f.y, f.angle, 680, calcDamage(at, 1.0), f.isCpu ? "cpu" : "player", false, 5, "#ecc94b");
+    }
   } else {
     const spread = (Math.random() - 0.5) * 0.08;
     spawnBullet(f.x, f.y, f.angle + spread, 720, calcDamage(at, 0.7), f.isCpu ? "cpu" : "player", false, 4, "#4fd1c5");
   }
-  if (isOnline && !f.isCpu) net.send({ type: "shoot" });
 }
 
 function useSkill1(f, enemy) {
@@ -457,8 +499,11 @@ function useSkill2(f, enemy) {
   f.sk2Timer = f.stats.sk2Cd;
   const dmg = Math.round(calcDamage(getEffectiveAt(f), f.charId === "A" ? POWER.LARGE : POWER.MEDIUM) * f.stats.skillDmgMult);
   if (f.charId === "A") {
-    [-0.22, 0, 0.22].forEach((off) => {
-      spawnBullet(f.x, f.y, f.angle + off, 620, dmg, f.isCpu ? "cpu" : "player", true, 9, "#fc8181");
+    // 貫通する大きな三日月斬撃を1発飛ばす
+    spawnBullet(f.x, f.y, f.angle, 560, dmg, f.isCpu ? "cpu" : "player", true, 34, "#f56565", {
+      isCrescent: true,
+      angle: f.angle,
+      life: 1.4,
     });
   } else if (f.charId === "B") {
     const w = CHARACTERS[f.charId].weapon;
@@ -557,11 +602,32 @@ function update(dt) {
       if (f.reloadTimer <= 0) f.ammo = CHARACTERS[f.charId].weapon.magSize;
     }
   });
+  // 被弾フラッシュ減衰
+  [player, cpu].forEach((f) => {
+    if (f.hitFlash > 0) f.hitFlash = Math.max(0, f.hitFlash - dt);
+  });
+
+  // マズルフラッシュ更新
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    flashes[i].life -= dt;
+    if (flashes[i].life <= 0) flashes.splice(i, 1);
+  }
+
+  // 環境エフェクト（花びら・火の粉）
+  for (const pt of petals) {
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    pt.rot += pt.vrot * dt;
+    if (pt.x < -10) pt.x = canvas.width + 10;
+    if (pt.y > canvas.height + 10) { pt.y = -10; pt.x = Math.random() * canvas.width; }
+  }
 
   // 弾更新
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const p = projectiles[i];
     p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
+    p.trail.push({ x: p.x, y: p.y });
+    if (p.trail.length > 5) p.trail.shift();
     let rem = p.life <= 0 || p.x < 0 || p.x > canvas.width || p.y < 0 || p.y > canvas.height;
     if (!rem && !p.pierce) {
       for (const w of match.map.walls) {
@@ -636,28 +702,78 @@ function updateHud() {
 }
 
 function drawFighter(f) {
+  // 1. 足元の影（ドロップシャドウ）
+  ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+  ctx.beginPath();
+  ctx.ellipse(f.x, f.y + 10, f.r * 0.95, f.r * 0.55, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. 陣営リング（自分：金、敵：朱）
+  ctx.beginPath();
+  ctx.arc(f.x, f.y, f.r + 5, 0, Math.PI * 2);
+  ctx.strokeStyle = f.isCpu ? "rgba(201, 58, 43, 0.55)" : "rgba(212, 166, 74, 0.65)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
   ctx.save();
   ctx.translate(f.x, f.y);
   ctx.rotate(f.angle);
-  ctx.fillStyle = CHARACTERS[f.charId].color;
-  ctx.beginPath(); ctx.arc(0, 0, f.r, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = "#fff"; ctx.fillRect(8, -3, 14, 6);
-  ctx.restore();
-  if (f.guardActive) {
-    ctx.beginPath(); ctx.arc(f.x, f.y, f.r + 8, 0, Math.PI * 2);
-    ctx.strokeStyle = "#63b3ed"; ctx.lineWidth = 4; ctx.stroke(); ctx.lineWidth = 1;
+
+  // 3. 武器シルエット
+  ctx.fillStyle = "#e2e8f0";
+  if (f.charId === "A") {
+    // 刀
+    ctx.fillRect(10, -2, 24, 4);
+    ctx.fillStyle = "#d4a64a";
+    ctx.fillRect(10, -6, 3, 12); // 鍔
+  } else if (f.charId === "B") {
+    if (f.subWeapon === "dagger") {
+      // 短剣
+      ctx.fillRect(12, -2, 15, 4);
+    } else {
+      // 拳銃
+      ctx.fillStyle = "#cbd5e0";
+      ctx.fillRect(10, -3, 14, 6);
+    }
+  } else {
+    // LMG
+    ctx.fillStyle = "#a0aec0";
+    ctx.fillRect(8, -5, 22, 10);
+    ctx.fillStyle = "#2d3748";
+    ctx.fillRect(14, -7, 8, 14);
   }
-  ctx.fillStyle = "#1a202c"; ctx.fillRect(f.x - 22, f.y - 30, 44, 5);
+
+  // 4. キャラ本体（被弾時は真っ白にフラッシュ）
+  ctx.fillStyle = f.hitFlash > 0 ? "#ffffff" : CHARACTERS[f.charId].color;
+  ctx.beginPath();
+  ctx.arc(0, 0, f.r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#141311";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+
+  // ガードリング
+  if (f.guardActive) {
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.r + 9, 0, Math.PI * 2);
+    ctx.strokeStyle = "#63b3ed";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+
+  // 頭上HP・ガード・弾薬ゲージ
+  ctx.fillStyle = "#141311";
+  ctx.fillRect(f.x - 22, f.y - 30, 44, 5);
   ctx.fillStyle = f.isCpu ? "#f56565" : "#48bb78";
   ctx.fillRect(f.x - 22, f.y - 30, 44 * (f.hp / f.stats.openingHp), 5);
-  // 頭上：ガード残量ゲージ（極細）
   if (!f.guardBroken) {
     ctx.fillStyle = "#141311";
     ctx.fillRect(f.x - 22, f.y - 24, 44, 3);
     ctx.fillStyle = "#63b3ed";
     ctx.fillRect(f.x - 22, f.y - 24, 44 * (f.guardHp / f.guardMaxHp), 3);
   }
-// プレイヤーのみ弾薬の区切り目盛り表示
   if (!f.isCpu) {
     const mag = CHARACTERS[f.charId].weapon.magSize;
     if (mag !== Infinity && mag <= 12) {
@@ -673,6 +789,17 @@ function drawFighter(f) {
 function draw() {
   if (mode !== "battle") return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // 和風石畳グリッド
+  ctx.fillStyle = "#1f1c18";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = "rgba(212, 166, 74, 0.07)";
+  ctx.lineWidth = 1;
+  for (let x = 0; x < canvas.width; x += 48) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+  }
+  for (let y = 0; y < canvas.height; y += 48) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+  }
   ctx.save();
   if (shakeTimer > 0) {
     ctx.translate((Math.random() - 0.5) * shakePower * 2, (Math.random() - 0.5) * shakePower * 2);
@@ -690,7 +817,19 @@ function draw() {
     ctx.lineWidth = 1;
   }
   ctx.fillStyle = "#4a5568";
-  for (const w of match.map.walls) ctx.fillRect(w.x, w.y, w.w, w.h);
+  for (const w of match.map.walls) {
+    // 床に落ちる影
+    ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+    ctx.fillRect(w.x + 6, w.y + 8, w.w, w.h);
+    // 壁の側面（厚み）
+    ctx.fillStyle = "#2b241d";
+    ctx.fillRect(w.x, w.y, w.w, w.h);
+    // 天面
+    ctx.fillStyle = "#463c31";
+    ctx.fillRect(w.x, w.y, w.w, w.h - 6);
+    ctx.strokeStyle = "#6e5f4d";
+    ctx.strokeRect(w.x, w.y, w.w, w.h - 6);
+  }
   for (const m of mines) {
     ctx.beginPath(); ctx.arc(m.x, m.y, 10, 0, Math.PI * 2);
     ctx.fillStyle = m.armTimer > 0 ? "#718096" : "#e53e3e"; ctx.fill();
@@ -712,7 +851,41 @@ function draw() {
     ctx.fill();
   }
   for (const p of projectiles) {
-    ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+    // 残像（トレイル）
+    if (p.trail && p.trail.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(p.trail[0].x, p.trail[0].y);
+      for (const t of p.trail) ctx.lineTo(t.x, t.y);
+      ctx.strokeStyle = p.color;
+      ctx.globalAlpha = 0.35;
+      ctx.lineWidth = p.r * 0.9;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1;
+    }
+
+    // 本体（三日月 or 通常の弾）
+    if (p.isCrescent) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+      ctx.beginPath();
+      ctx.arc(0, 0, p.r, -Math.PI * 0.42, Math.PI * 0.42);
+      ctx.strokeStyle = "#fff5f5";
+      ctx.lineWidth = 10;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.font = "bold 14px sans-serif"; ctx.textAlign = "center";
   for (const f of floats) { ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y); }
